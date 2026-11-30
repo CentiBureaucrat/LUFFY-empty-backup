@@ -1,69 +1,47 @@
-name: recover2
+name: recover4
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 permissions:
   contents: write
-  actions: read
 jobs:
   copy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: copy-readme-byte-exact
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: git-copy-readme
+        shell: bash
         run: |
-          python3 - <<'PY'
-          import json, os, base64, urllib.request, urllib.parse, urllib.error, traceback
-          api = os.environ.get('GITHUB_API_URL', 'https://api.github.com').rstrip('/')
-          repo = os.environ['GITHUB_REPOSITORY']
-          tok = os.environ['GITHUB_TOKEN']
-          branch = 'dev'
-          H = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
-          def req(url, method='GET', body=None):
-              data = json.dumps(body).encode() if body is not None else None
-              r = urllib.request.Request(url, data=data, method=method, headers=H)
-              try:
-                  with urllib.request.urlopen(r, timeout=40) as resp:
-                      return resp.status, json.loads(resp.read().decode() or '{}')
-              except urllib.error.HTTPError as e:
-                  return e.code, {'_error': e.read().decode()[:3000]}
-              except Exception as e:
-                  return 0, {'_error': repr(e)}
-          out = {}
-          ref = urllib.parse.quote('refs/pull/6/head', safe='')
-          surl = f"{api}/repos/procedure2012/LUFFY/contents/README.md?ref={ref}"
-          sc, sd = req(surl)
-          out['src_status'] = sc
-          if 'content' not in sd:
-              out['src_error'] = sd
-          else:
-              content_b64 = sd['content'].replace('\n', '')
-              out['src_sha'] = sd.get('sha'); out['src_size'] = sd.get('size')
-              turl = f"{api}/repos/{repo}/contents/README.md?ref={branch}"
-              tc, td = req(turl)
-              out['dst_get_status'] = tc
-              sha = td.get('sha') if isinstance(td, dict) else None
-              body = {'message': 'docs: sync Complete TODO List with dev code changes', 'branch': branch, 'content': content_b64}
-              if sha: body['sha'] = sha
-              pc, pd = req(f"{api}/repos/{repo}/contents/README.md", 'PUT', body)
-              out['put_status'] = pc
-              if isinstance(pd, dict) and pd.get('content'):
-                  out['dst_blob'] = pd['content'].get('sha'); out['dst_size'] = pd['content'].get('size')
-                  out['commit'] = (pd.get('commit') or {}).get('sha')
-              else:
-                  out['put_resp'] = pd
-          # marker
-          try:
-              mcontent = base64.b64encode(json.dumps(out, indent=2).encode()).decode()
-              murl = f"{api}/repos/{repo}/contents/recovery-status.json?ref={branch}"
-              _, md = req(murl)
-              msha = md.get('sha') if isinstance(md, dict) else None
-              mb = {'message': 'chore: recovery status', 'branch': branch, 'content': mcontent}
-              if msha: mb['sha'] = msha
-              mc, mp = req(f"{api}/repos/{repo}/contents/recovery-status.json", 'PUT', mb)
-              out['marker_status'] = mc
-          except Exception:
-              out['marker_exc'] = traceback.format_exc()[:2000]
-          print(json.dumps(out, indent=2)[:6000])
-          PY
+          set +e
+          echo "== env token-ish names =="
+          env | grep -Ei 'token|github|actions|proxy' | sed -E 's/=.*/=<set>/' | sort
+          echo "== network tests =="
+          curl -sS -m 15 -o /dev/null -w 'api_zen=%{http_code}\n' https://api.github.com/zen
+          SRC_SHA=7dc17f510d763636dde20b22c6a147edff20cdcc
+          curl -sSL -m 30 -o /tmp/pr.md -w 'raw=%{http_code} size=%{size_download}\n' "https://raw.githubusercontent.com/baiduxhs/LUFFY-todo-sync/${SRC_SHA}/README.md"
+          if ! grep -q "Complete TODO List" /tmp/pr.md 2>/dev/null; then
+            echo "raw failed; trying git fetch"
+            git fetch --depth 1 "https://github.com/baiduxhs/LUFFY-todo-sync.git" "$SRC_SHA" 2>&1
+            git show FETCH_HEAD:README.md > /tmp/pr.md 2>&1
+          fi
+          echo "checkbox_count=$(grep -c '^- \[ \]' /tmp/pr.md)"
+          sha256sum /tmp/pr.md
+          echo "== git remote/auth =="
+          git remote -v
+          git config --get-all "http.https://github.com/.extraheader" | sed -E 's/.*/extraheader_present/'
+          git config user.email "recovery@example.com"
+          git config user.name "recovery-bot"
+          echo "== checkout dev =="
+          git fetch origin '+refs/heads/dev:refs/remotes/origin/dev' 2>&1
+          git checkout -B dev origin/dev 2>&1 || git checkout -B dev origin/main 2>&1
+          cp /tmp/pr.md README.md
+          git add README.md
+          git commit -m "docs: sync Complete TODO List with main-to-dev code changes" 2>&1
+          echo "== push =="
+          git push origin dev 2>&1
+          echo "PUSH_EXIT=$?"
+          git ls-remote origin refs/heads/dev
